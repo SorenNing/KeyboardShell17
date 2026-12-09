@@ -1,4 +1,5 @@
 #import "KeyboardShell.h"
+#import "KS17Preferences.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -144,11 +145,85 @@ BOOL IsBackdrop(UIView *view) {
         Matches(Name(view), @"^_?UIKBInputBackdropView(Accessibility)?$");
 }
 
-KSKPalette Palette(UIView *plane) {
+static BOOL gKS17CustomBaseEnabled = NO;
+static uint32_t gKS17CustomBaseHex = 0xE1E2E6;
+static BOOL gKS17CustomCapEnabled = NO;
+static uint32_t gKS17CustomCapHex = 0xFFFFFF;
+static BOOL gKS17PrefsLoaded = NO;
+static CFTimeInterval gKS17LastPrefsCheck = 0;
+
+void KS17ReloadPreferences(void) {
+    NSDictionary *raw = KS17ReadConfigDictionary();
+    NSDictionary *cfg = KS17NormalizedConfig(raw);
+    gKS17CustomBaseEnabled = [cfg[@"CustomBaseEnabled"] boolValue];
+    uint32_t baseHex = 0xE1E2E6;
+    KS17ParseHex(cfg[@"CustomBaseColor"], &baseHex);
+    gKS17CustomBaseHex = baseHex;
+    gKS17CustomCapEnabled = [cfg[@"CustomCapEnabled"] boolValue];
+    uint32_t capHex = 0xFFFFFF;
+    KS17ParseHex(cfg[@"CustomCapColor"], &capHex);
+    gKS17CustomCapHex = capHex;
+    gKS17PrefsLoaded = YES;
+    gKS17LastPrefsCheck = CACurrentMediaTime();
+}
+
+void KS17InitializePreferences(void) {
+    KS17ReloadPreferences();
+}
+
+static uint32_t KS17AdjustColor(uint32_t hex, double factor) {
+    uint32_t r = (hex >> 16) & 255;
+    uint32_t g = (hex >> 8) & 255;
+    uint32_t b = hex & 255;
+    if (factor < 0) {
+        double k = 1.0 + factor;
+        r = (uint32_t)llround(fmax(0.0, r * k));
+        g = (uint32_t)llround(fmax(0.0, g * k));
+        b = (uint32_t)llround(fmax(0.0, b * k));
+    } else {
+        r = (uint32_t)llround(fmin(255.0, r + (255.0 - r) * factor));
+        g = (uint32_t)llround(fmin(255.0, g + (255.0 - g) * factor));
+        b = (uint32_t)llround(fmin(255.0, b + (255.0 - b) * factor));
+    }
+    return ((r & 255u) << 16) | ((g & 255u) << 8) | (b & 255u);
+}
+
+BOOL KSGIsDark(UIView *plane) {
     id config = Object(plane, @selector(renderConfig));
-    BOOL dark = [config respondsToSelector:@selector(lightKeyboard)] ?
+    return [config respondsToSelector:@selector(lightKeyboard)] ?
         !Flag(config, @selector(lightKeyboard)) : plane.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    return dark ? Dark : Light;
+}
+
+KSKPalette Palette(UIView *plane) {
+    if (!gKS17PrefsLoaded || CACurrentMediaTime() - gKS17LastPrefsCheck > 2.0) {
+        KS17ReloadPreferences();
+    }
+    KSKPalette palette = KSGIsDark(plane) ? Dark : Light;
+    if (gKS17CustomBaseEnabled) {
+        palette.base = gKS17CustomBaseHex;
+    }
+    if (gKS17CustomCapEnabled) {
+        uint32_t cap = gKS17CustomCapHex;
+        palette.cap = cap;
+        double r = ((cap >> 16) & 255) / 255.0;
+        double g = ((cap >> 8) & 255) / 255.0;
+        double b = (cap & 255) / 255.0;
+        double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum >= 0.55) {
+            palette.ink = 0x000000;
+            palette.hint = 0x606A77;
+            palette.pressed = KS17AdjustColor(cap, -0.10);
+            palette.disabled = KS17AdjustColor(cap, -0.14);
+            palette.disabledInk = 0x565A62;
+        } else {
+            palette.ink = 0xF5F8FC;
+            palette.hint = 0xDCDFE5;
+            palette.pressed = KS17AdjustColor(cap, 0.14);
+            palette.disabled = KS17AdjustColor(cap, 0.08);
+            palette.disabledInk = 0xBEC1C9;
+        }
+    }
+    return palette;
 }
 
 UIColor *Color(uint32_t hex, CGFloat alpha) {
@@ -221,7 +296,7 @@ BOOL TintNativeBackground(UIView *root, KSKPalette palette, BOOL includeRoot) {
         objc_setAssociatedObject(root, &nativeTintAssociation, tints, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [tintedNativeSurfaces addObject:root];
     }
-    UIColor *color = KSGKeyboardBackground(root.window, palette);
+    UIColor *color = Color(palette.base, 1);
     NSMutableSet<UIView *> *targets = [NSMutableSet set];
     if (includeRoot) [targets addObject:root];
     for (UIView *view in root.subviews) {
@@ -297,9 +372,9 @@ static UIView *PaintBackingInRect(UIView *host, CGRect frame, KSKPalette palette
         NSLog(@"[KeyboardShell17] 0.9.8 backing %@", Name(host));
     }
     if (!CGRectEqualToRect(art.surface.frame, frame)) art.surface.frame = frame;
-    if (art.rgb != palette.base || ![art.surface.backgroundColor isEqual:KSGKeyboardBackground(host.window, palette)]) {
+    if (art.rgb != palette.base || !art.surface.backgroundColor) {
         art.rgb = palette.base;
-        art.surface.backgroundColor = KSGKeyboardBackground(host.window, palette);
+        art.surface.backgroundColor = Color(palette.base, 1);
     }
     if (IsCandidateBackdrop(host)) {
         BOOL fillOnly = YES;

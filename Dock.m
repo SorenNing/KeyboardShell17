@@ -278,7 +278,7 @@ static BOOL MountMicRing(UIView *button, KSKDockArtwork *art, CGRect glyph, KSKP
     art.micSurface.frame = RectInView(window, cover, host);
     art.micSurface.backgroundColor = Color(palette.base, 1);
     art.micDisc.frame = CGRectInset(art.micSurface.bounds, 2, 2);
-    art.micDisc.backgroundColor = Color(palette.base == Dark.base ? 0x5B6171 : 0x505861, 1);
+    art.micDisc.backgroundColor = Color(KSGIsDark(button) ? 0x5B6171 : 0x505861, 1);
     art.micDisc.layer.cornerRadius = CGRectGetWidth(art.micDisc.bounds) / 2;
     if (art.glyph.superview != art.micSurface) [art.micSurface addSubview:art.glyph];
     CGFloat size = MIN(31, CGRectGetWidth(art.micDisc.bounds) - 4);

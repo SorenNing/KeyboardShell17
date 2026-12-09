@@ -268,7 +268,7 @@ void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
             [window addSubview:view];
         }
 
-        BOOL dark = Palette(plane).base == Dark.base;
+        BOOL dark = KSGIsDark(plane);
         BOOL bottom = CGRectGetMaxY(surface) < CGRectGetMaxY(window.bounds) - 10.0;
         CGRect bounds = CGRectMake(0, 0, surface.size.width, surface.size.height);
         CGRect insetBounds = CGRectInset(bounds, -3.0, -3.0);

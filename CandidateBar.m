@@ -332,7 +332,7 @@ static void PaintCandidatePlate(UIView *host, KSKPalette palette, BOOL backgroun
     if ([seen containsObject:host] || [host isKindOfClass:UIVisualEffectView.class]) return;
     [seen addObject:host];
     KSKCandidatePlate *plate = CandidatePlate(host);
-    UIColor *fill = KSGKeyboardBackground(host.window, palette);
+    UIColor *fill = Color(palette.base, 1);
     if (!plate.tint) {
         plate.tint = [KSKSurfaceTint new];
         plate.tint.view = host;
@@ -407,7 +407,7 @@ static void PaintCandidatePlate(UIView *host, KSKPalette palette, BOOL backgroun
 static void PaintCandidateSurfaces(UIView *bar, KSKThemeState *state, NSMutableSet<UIView *> *seenPlates,
                                    NSMutableSet<UIVisualEffectView *> *seenEffects) {
     if (!state) return;
-    UIColor *fill = KSGKeyboardBackground(bar.window, state.palette);
+    UIColor *fill = Color(state.palette.base, 1);
     CGRect strip = CompactCandidateBounds(state.plane, state.plane);
     for (UIView *view in Subviews(bar, 160)) {
         if (IsCandidateToggle(view, bar)) {
