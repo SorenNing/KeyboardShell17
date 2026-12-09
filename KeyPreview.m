@@ -159,7 +159,7 @@ static BOOL PaintPreviewBackdrop(KSKThemeState *state, UIView *root, UIView *bac
     }
     state.previewArtwork.frame = frame;
     state.previewArtwork.layer.cornerRadius = backdrop.layer.cornerRadius;
-    state.previewArtwork.backgroundColor = Color(state.palette.base, 1);
+    state.previewArtwork.backgroundColor = Color(state.palette.base, state.palette.baseAlpha);
     return YES;
 }
 
@@ -235,7 +235,7 @@ void UpdateKeyArtwork(UIView *view) {
             ClearPreview(state);
             UIView *bubble = Artwork(target);
             bubble.layer.zPosition = 16;
-            PaintCap(bubble, state.palette.base);
+            PaintCap(bubble, state.palette.base, MAX(state.palette.baseAlpha, 0.85), state.palette.capRadius);
             CGFloat width = CGRectGetWidth(target), height = CGRectGetHeight(target);
             CGFloat size = MIN(33, MIN(height * 0.72, (width - 4) / MAX(1, Codepoints(slot.title)) * 1.3));
             Label(bubble, CGRectMake(1, 0, width - 2, height), slot.title, state.palette.ink,

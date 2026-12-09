@@ -129,8 +129,14 @@ static uint32_t CapFill(KSKTone tone, KSKPalette palette, BOOL pressed) {
     return palette.cap;
 }
 
+static CGFloat CapAlpha(KSKTone tone, KSKPalette palette, BOOL pressed) {
+    if (tone == KSKAction) return 1.0;
+    if (pressed && palette.capAlpha < 0.9) return MIN(1.0, palette.capAlpha + 0.12);
+    return palette.capAlpha;
+}
+
 void DrawCap(KSKSlot *slot, UIView *cap, KSKPalette palette, BOOL pinyin) {
-    PaintCap(cap, CapFill(slot.tone, palette, NO));
+    PaintCap(cap, CapFill(slot.tone, palette, NO), CapAlpha(slot.tone, palette, NO), palette.capRadius);
     uint32_t ink = slot.tone == KSKDisabled ? palette.disabledInk : slot.tone == KSKAction ? 0xFFFFFF : palette.ink;
     CGFloat width = CGRectGetWidth(cap.bounds), height = CGRectGetHeight(cap.bounds);
     if (slot.role == KSKSpace) {
@@ -172,7 +178,8 @@ void DrawCap(KSKSlot *slot, UIView *cap, KSKPalette palette, BOOL pinyin) {
 static void EndPress(KSKThemeState *state) {
     state.pressVersion++;
     if (state.pressed) {
-        state.pressed.cap.backgroundColor = Color(CapFill(state.pressed.tone, state.palette, NO), 1);
+        state.pressed.cap.backgroundColor = Color(CapFill(state.pressed.tone, state.palette, NO),
+                                                  CapAlpha(state.pressed.tone, state.palette, NO));
         [state.keyplaneImages displayPressedCap:nil];
     }
     state.pressed = nil;
@@ -205,6 +212,7 @@ static void RemoveAtlas(KSKThemeState *state) {
 }
 
 void Reset(KSKThemeState *state) {
+    KSGRemoveContourForLayout(state.layout);
     RemoveAtlas(state);
     state.layout = nil;
     state.artworkWindow = nil;
@@ -528,14 +536,21 @@ void RefreshLayout(UIView *layout, UIView *plane,
         action.symbol = state.heldReturn.symbol;
         action.tone = state.heldReturn.tone;
     }
-    NSArray *signature = @[@(pinyin), @(palette.base), @(palette.cap), @(palette.ink), [NSValue valueWithCGRect:bounds]];
+    NSArray *signature = @[
+        @(pinyin),
+        @(palette.base), @(llround(palette.baseAlpha * 1000.0)),
+        @(palette.cap), @(llround(palette.capAlpha * 1000.0)),
+        @(llround(palette.capRadius * 100.0)),
+        @(palette.ink),
+        [NSValue valueWithCGRect:bounds]
+    ];
     BOOL unchanged = state.plane == plane && state.tree == tree && [state.keyplaneImages matches:images] &&
         [objc_getAssociatedObject(state.atlas, &atlasAssociation) isEqual:signature] && SameCaps(state.slots, slots);
     NSArray<UIView *> *knownDetached = nil;
     UIView *knownPreview = nil;
     if (!unchanged) {
         UIView *artwork = Artwork(CGRectMake(0, 0, bounds.size.width, bounds.size.height));
-        artwork.backgroundColor = Color(palette.base, 1);
+        artwork.backgroundColor = palette.baseAlpha < 0.999 ? UIColor.clearColor : Color(palette.base, 1);
         CGFloat scale = CGRectGetWidth(bounds) / 390;
         for (KSKSlot *slot in slots) {
             CGRect rect = CGRectOffset(slot.rect, -bounds.origin.x, -bounds.origin.y);
@@ -646,7 +661,8 @@ void Press(UIView *view, id key, BOOL touchDown) {
             EndPress(state);
             state.pressed = slot;
             state.pressStart = CACurrentMediaTime();
-            slot.cap.backgroundColor = Color(CapFill(slot.tone, state.palette, YES), 1);
+            slot.cap.backgroundColor = Color(CapFill(slot.tone, state.palette, YES),
+                                             CapAlpha(slot.tone, state.palette, YES));
             [state.keyplaneImages displayPressedCap:slot.cap];
         }];
         ScheduleEnd(state, 0.18);

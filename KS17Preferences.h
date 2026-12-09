@@ -11,6 +11,13 @@ static NSString *const kKS17Domain = @"com.keyboardshell17.theme";
 static NSString *const kKS17ChangedNotification = @"com.keyboardshell17.theme/ReloadPrefs";
 static NSString *const kKS17SnapshotPath = @"/var/mobile/Library/Accessibility/KeyboardShell17-preferences.plist";
 
+static inline double KS17ClampDouble(double value, double lo, double hi) {
+    if (!isfinite(value)) return lo;
+    if (value < lo) return lo;
+    if (value > hi) return hi;
+    return value;
+}
+
 static inline NSString *KS17SettingsPlistPath(void) {
     NSString *relative = @"/var/mobile/Library/Preferences/com.keyboardshell17.theme.plist";
     const char *(*resolveJBRoot)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "jbroot");
@@ -46,32 +53,62 @@ static inline BOOL KS17ParseHex(id value, uint32_t *outHex) {
     return YES;
 }
 
-static inline uint32_t KS17HexFromUIColor(UIColor *color, uint32_t fallback) {
-    if (!color) return fallback;
-    CGFloat r = 0, g = 0, b = 0, a = 0;
+static inline double KS17ParseDouble(id value, double fallback, double lo, double hi) {
+    if ([value respondsToSelector:@selector(doubleValue)]) {
+        return KS17ClampDouble([value doubleValue], lo, hi);
+    }
+    return KS17ClampDouble(fallback, lo, hi);
+}
+
+static inline void KS17ExtractHexAndAlpha(UIColor *color, uint32_t fallbackHex, CGFloat fallbackAlpha,
+                                          uint32_t *outHex, CGFloat *outAlpha) {
+    if (!color) {
+        if (outHex) *outHex = fallbackHex;
+        if (outAlpha) *outAlpha = (CGFloat)KS17ClampDouble(fallbackAlpha, 0.0, 1.0);
+        return;
+    }
+    CGFloat r = 0, g = 0, b = 0, a = fallbackAlpha;
     if (![color getRed:&r green:&g blue:&b alpha:&a]) {
         CGColorRef cg = color.CGColor;
+        a = CGColorGetAlpha(cg);
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGColorRef conv = srgb ? CGColorCreateCopyByMatchingToColorSpace(srgb, kCGRenderingIntentDefault, cg, NULL) : NULL;
         const CGFloat *c = conv ? CGColorGetComponents(conv) : CGColorGetComponents(cg);
         size_t n = conv ? CGColorGetNumberOfComponents(conv) : CGColorGetNumberOfComponents(cg);
         if (c && n >= 3) { r = c[0]; g = c[1]; b = c[2]; }
         else if (c && n >= 1) { r = g = b = c[0]; }
-        else { if (conv) CGColorRelease(conv); if (srgb) CGColorSpaceRelease(srgb); return fallback; }
+        else {
+            if (conv) CGColorRelease(conv);
+            if (srgb) CGColorSpaceRelease(srgb);
+            if (outHex) *outHex = fallbackHex;
+            if (outAlpha) *outAlpha = (CGFloat)KS17ClampDouble(a, 0.0, 1.0);
+            return;
+        }
         if (conv) CGColorRelease(conv);
         if (srgb) CGColorSpaceRelease(srgb);
     }
     uint32_t ri = (uint32_t)llround(fmin(1.0, fmax(0.0, r)) * 255.0);
     uint32_t gi = (uint32_t)llround(fmin(1.0, fmax(0.0, g)) * 255.0);
     uint32_t bi = (uint32_t)llround(fmin(1.0, fmax(0.0, b)) * 255.0);
-    return (ri << 16) | (gi << 8) | bi;
+    if (outHex) *outHex = (ri << 16) | (gi << 8) | bi;
+    if (outAlpha) *outAlpha = (CGFloat)KS17ClampDouble(a, 0.0, 1.0);
 }
 
-static inline UIColor *KS17UIColorFromHex(uint32_t hex) {
+static inline uint32_t KS17HexFromUIColor(UIColor *color, uint32_t fallback) {
+    uint32_t hex = fallback;
+    KS17ExtractHexAndAlpha(color, fallback, 1.0, &hex, NULL);
+    return hex;
+}
+
+static inline UIColor *KS17UIColorFromHexAlpha(uint32_t hex, CGFloat alpha) {
     return [UIColor colorWithRed:((hex >> 16) & 255) / 255.0
                            green:((hex >> 8) & 255) / 255.0
                             blue:(hex & 255) / 255.0
-                           alpha:1.0];
+                           alpha:(CGFloat)KS17ClampDouble(alpha, 0.0, 1.0)];
+}
+
+static inline UIColor *KS17UIColorFromHex(uint32_t hex) {
+    return KS17UIColorFromHexAlpha(hex, 1.0);
 }
 
 static inline NSDictionary *KS17ReadConfigDictionary(void) {
@@ -96,14 +133,22 @@ static inline NSMutableDictionary *KS17NormalizedConfig(NSDictionary *raw) {
     NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
     BOOL baseOn = [raw[@"CustomBaseEnabled"] respondsToSelector:@selector(boolValue)] ? [raw[@"CustomBaseEnabled"] boolValue] : NO;
     BOOL capOn = [raw[@"CustomCapEnabled"] respondsToSelector:@selector(boolValue)] ? [raw[@"CustomCapEnabled"] boolValue] : NO;
+    BOOL hideHighlight = [raw[@"HideCandidateHighlight"] respondsToSelector:@selector(boolValue)] ? [raw[@"HideCandidateHighlight"] boolValue] : NO;
     uint32_t baseHex = 0xE1E2E6;
     uint32_t capHex = 0xFFFFFF;
     KS17ParseHex(raw[@"CustomBaseColor"], &baseHex);
     KS17ParseHex(raw[@"CustomCapColor"], &capHex);
+    double baseAlpha = KS17ParseDouble(raw[@"CustomBaseAlpha"], 1.0, 0.0, 1.0);
+    double capAlpha = KS17ParseDouble(raw[@"CustomCapAlpha"], 1.0, 0.0, 1.0);
+    double capRadius = KS17ParseDouble(raw[@"CapCornerRadius"], 8.5, 0.0, 22.0);
     cfg[@"CustomBaseEnabled"] = @(baseOn);
     cfg[@"CustomBaseColor"] = KS17HexString(baseHex);
+    cfg[@"CustomBaseAlpha"] = @(baseAlpha);
     cfg[@"CustomCapEnabled"] = @(capOn);
     cfg[@"CustomCapColor"] = KS17HexString(capHex);
+    cfg[@"CustomCapAlpha"] = @(capAlpha);
+    cfg[@"CapCornerRadius"] = @(capRadius);
+    cfg[@"HideCandidateHighlight"] = @(hideHighlight);
     return cfg;
 }
 

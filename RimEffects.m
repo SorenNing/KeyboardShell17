@@ -185,7 +185,8 @@ static void KSGRequestEdges(UIView *layout, KSGContour *view, CGSize size, CGFlo
                 UIView *currentLayout = weakLayout;
                 KSGContour *active = weakView;
                 if (!currentLayout || !active) return;
-                if ([KSGOverlays objectForKey:currentLayout] != active || !active.superview) {
+                if ([KSGOverlays objectForKey:currentLayout] != active || !active.superview ||
+                    !Visible(active.superview) || !Visible(currentLayout)) {
                     active.inFlight = NO;
                     return;
                 }
@@ -231,6 +232,35 @@ void KSGInitializeContours(void) {
     KSGOverlays = [NSMapTable weakToStrongObjectsMapTable];
 }
 
+void KSGRemoveContourForLayout(UIView *layout) {
+    if (!layout || !KSGOverlays) return;
+    KSGContour *view = (KSGContour *)[KSGOverlays objectForKey:layout];
+    if (!view) return;
+    view.generation++;
+    view.inFlight = NO;
+    [view removeFromSuperview];
+    [KSGOverlays removeObjectForKey:layout];
+}
+
+void KSGClearAllContours(void) {
+    if (!KSGOverlays) return;
+    for (UIView *layout in KSGOverlays.keyEnumerator.allObjects) {
+        KSGRemoveContourForLayout(layout);
+    }
+}
+
+static UIView *KSGContourHost(UIView *layout, UIView *plane, UIWindow *window) {
+    UIView *host = Ancestor(layout, @"UIInputSetHostView");
+    if (!host) {
+        UIView *outlineHost = KeyboardOutlineHost(plane);
+        if (outlineHost && outlineHost.superview && outlineHost.superview != window) {
+            host = outlineHost.superview;
+        }
+    }
+    if (!host) host = Ancestor(layout, @"UIKeyboardImpl") ?: layout;
+    return (host && host != window && Visible(host)) ? host : nil;
+}
+
 void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
                         NSMapTable<UIWindow *, UIView *> *frontPlanes) {
     NSMutableSet<UIView *> *seen = [NSMutableSet set];
@@ -239,9 +269,20 @@ void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
         UIView *plane = [frontPlanes objectForKey:window];
         KSKThemeState *state = [states objectForKey:window];
         if (!layout || !plane || !Current(state) || IsSecure(layout, KeyboardImpl(layout)) ||
-            PreparingSnapshot(window) || Flag(layout, @selector(isTrackpadMode)) ||
+            PreparingSnapshot(window) || window.hidden || window.alpha <= 0.02 ||
+            Flag(layout, @selector(isTrackpadMode)) ||
             Flag(KeyboardImpl(layout), @selector(isTrackpadMode))) continue;
-        CGRect surface = KeyboardSurfaceBounds(plane, window);
+
+        CGRect surfaceInWindow = KeyboardSurfaceBounds(plane, window);
+        if (CGRectIsNull(surfaceInWindow) || CGRectIsEmpty(surfaceInWindow) ||
+            surfaceInWindow.size.width < 210 || surfaceInWindow.size.height < 80 ||
+            CGRectGetMinY(surfaceInWindow) >= CGRectGetMaxY(window.bounds) - 2.0 ||
+            !CGRectIntersectsRect(window.bounds, surfaceInWindow)) continue;
+
+        UIView *host = KSGContourHost(layout, plane, window);
+        if (!host) continue;
+
+        CGRect surface = KeyboardSurfaceBounds(plane, host);
         if (CGRectIsNull(surface) || CGRectIsEmpty(surface) ||
             surface.size.width < 210 || surface.size.height < 80) continue;
 
@@ -260,16 +301,19 @@ void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
         KSGContour *view = (KSGContour *)[KSGOverlays objectForKey:layout];
         if (!view) {
             view = [[KSGContour alloc] initWithFrame:surface];
+            view.layer.zPosition = 98;
             [KSGOverlays setObject:view forKey:layout];
-            NSLog(@"[KeyboardShell17] contour attached %@", NSStringFromClass(layout.class));
+            NSLog(@"[KeyboardShell17] contour attached %@ -> %@",
+                  NSStringFromClass(layout.class), NSStringFromClass(host.class));
         }
-        if (view.superview != window) {
+        if (view.superview != host) {
             [view removeFromSuperview];
-            [window addSubview:view];
+            [host addSubview:view];
         }
+        if (view.layer.zPosition != 98) view.layer.zPosition = 98;
 
         BOOL dark = KSGIsDark(plane);
-        BOOL bottom = CGRectGetMaxY(surface) < CGRectGetMaxY(window.bounds) - 10.0;
+        BOOL bottom = CGRectGetMaxY(surfaceInWindow) < CGRectGetMaxY(window.bounds) - 10.0;
         CGRect bounds = CGRectMake(0, 0, surface.size.width, surface.size.height);
         CGRect insetBounds = CGRectInset(bounds, -3.0, -3.0);
         CGFloat radius = MIN(KSGRadius, MIN(bounds.size.width, bounds.size.height) / 2.0);

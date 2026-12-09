@@ -141,7 +141,7 @@ static void RememberNotesKeyboard(UIScene *scene) {
             CACurrentMediaTime() - saved.preparedAt < 0.25) continue;
 
         UIView *surface = Artwork(frame);
-        surface.backgroundColor = Color(state.palette.base, 1);
+        surface.backgroundColor = Color(state.palette.base, state.palette.baseAlpha);
         RoundKeyboardSnapshot(surface, content);
         surface.layer.zPosition = 96;
         BOOL pinyin = IsPinyin(state.layout, state.keyboardImpl, KeyName(state.tree));

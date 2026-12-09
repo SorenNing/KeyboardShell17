@@ -66,16 +66,29 @@
 }
 @end
 
+@interface KS17HighlightVisibility : NSObject
+@property (nonatomic) BOOL hidden;
+@end
+@implementation KS17HighlightVisibility
+@end
+
 static NSHashTable<UIView *> *candidateBars;
 static NSHashTable<UIView *> *candidateSurfaces;
 static NSHashTable<UIView *> *candidateArrows;
 static NSHashTable<UIView *> *candidatePlates;
 static NSHashTable<UIVisualEffectView *> *candidateEffects;
 static NSHashTable<UIView *> *concealedControls;
+static NSHashTable<UIView *> *highlightHosts;
+static NSMapTable<UIView *, KS17HighlightVisibility *> *highlightViews;
 
 static char candidateEffectAssociation, candidateScanAssociation, candidatePlateAssociation, concealedAssociation;
 static NSMutableSet<NSString *> *candidateStyleHooks;
 static Class waveformObserverClass;
+
+static void KS17InstallCandidateHighlightHooks(void);
+static void KS17RestoreHighlightViews(UIView *scope);
+static void KS17PaintCandidateCell(UIView *cell);
+static void KS17ApplySelectedRowHighlight(UIView *grid);
 
 static BOOL UseCompactNativeCandidateStyle(void) {
     if (!NSThread.isMainThread) return NO;
@@ -109,13 +122,11 @@ static void HookCandidateStyleGetter(Class cls, SEL selector) {
 
 static void InstallNativeCandidateStyle(void) {
     Class style = NSClassFromString(@"UIKeyboardCandidateViewStyle");
-    HookCandidateStyleGetter(style, @selector(allowCandidateGridExpanding));
     HookCandidateStyleGetter(style, @selector(arrowButtonSeparatorImage));
     HookCandidateStyleGetter(style, @selector(rightEdgeSeparatorImage));
-    HookCandidateStyleGetter(style, @selector(arrowButtonImageName));
     Class arrow = NSClassFromString(@"TUICandidateArrowButton");
-    HookCandidateStyleGetter(arrow, @selector(arrowImageName));
     HookCandidateStyleGetter(arrow, @selector(showsBackground));
+    KS17InstallCandidateHighlightHooks();
 
     Class waveform = NSClassFromString(@"WTDotScopeView");
     if (waveform && waveform != waveformObserverClass) {
@@ -180,6 +191,8 @@ void InitializeCandidates(void) {
     candidatePlates = [NSHashTable weakObjectsHashTable];
     candidateEffects = [NSHashTable weakObjectsHashTable];
     concealedControls = [NSHashTable weakObjectsHashTable];
+    highlightHosts = [NSHashTable weakObjectsHashTable];
+    highlightViews = [NSMapTable weakToStrongObjectsMapTable];
     candidateStyleHooks = [NSMutableSet set];
     InstallNativeCandidateStyle();
 }
@@ -242,12 +255,11 @@ static BOOL HasCompactCandidateGray(UIColor *color) {
 }
 
 static BOOL CandidateForeground(UIView *branch) {
-    if (CGRectGetWidth(branch.bounds) <= 3 && CGRectGetHeight(branch.bounds) >= 12) return YES;
     for (UIView *view in Subviews(branch, 96)) {
         if (view.tag == ArtTag) continue;
         if (IsDictationWaveform(view) || IsCandidateArrow(view) || [view isKindOfClass:UILabel.class] ||
             [view isKindOfClass:UICollectionView.class] || [view isKindOfClass:UIControl.class] ||
-            Matches(Name(view), @"Candidate(Cell|Label|Line|Collection|GroupHeader|Mask|SlottedSeparator|InlineText|SortControl)")) return YES;
+            Matches(Name(view), @"Candidate(Cell|Label|Collection|GroupHeader|Mask|InlineText|SortControl)")) return YES;
     }
     return NO;
 }
@@ -300,7 +312,7 @@ static void ClearCandidatePlate(UIView *host) {
     [candidatePlates removeObject:host];
 }
 
-static void ReplaceCandidateEffect(UIVisualEffectView *effectView, UIColor *fill,
+static void ReplaceCandidateEffect(UIVisualEffectView *effectView, UIColor *fill, BOOL translucent,
                                    NSMutableSet<UIVisualEffectView *> *seen) {
     if ([seen containsObject:effectView]) return;
     [seen addObject:effectView];
@@ -317,7 +329,9 @@ static void ReplaceCandidateEffect(UIVisualEffectView *effectView, UIColor *fill
         objc_setAssociatedObject(effectView, &candidateEffectAssociation, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [candidateEffects addObject:effectView];
     }
-    if (effectView.effect) {
+    if (translucent) {
+        if (!effectView.effect && entry.original) effectView.effect = entry.original;
+    } else if (effectView.effect) {
         entry.original = effectView.effect;
         effectView.effect = nil;
     }
@@ -332,7 +346,7 @@ static void PaintCandidatePlate(UIView *host, KSKPalette palette, BOOL backgroun
     if ([seen containsObject:host] || [host isKindOfClass:UIVisualEffectView.class]) return;
     [seen addObject:host];
     KSKCandidatePlate *plate = CandidatePlate(host);
-    UIColor *fill = Color(palette.base, 1);
+    UIColor *fill = Color(palette.base, palette.baseAlpha);
     if (!plate.tint) {
         plate.tint = [KSKSurfaceTint new];
         plate.tint.view = host;
@@ -407,7 +421,8 @@ static void PaintCandidatePlate(UIView *host, KSKPalette palette, BOOL backgroun
 static void PaintCandidateSurfaces(UIView *bar, KSKThemeState *state, NSMutableSet<UIView *> *seenPlates,
                                    NSMutableSet<UIVisualEffectView *> *seenEffects) {
     if (!state) return;
-    UIColor *fill = Color(state.palette.base, 1);
+    BOOL translucent = state.palette.baseAlpha < 0.999;
+    UIColor *fill = Color(state.palette.base, state.palette.baseAlpha);
     CGRect strip = CompactCandidateBounds(state.plane, state.plane);
     for (UIView *view in Subviews(bar, 160)) {
         if (IsCandidateToggle(view, bar)) {
@@ -426,7 +441,7 @@ static void PaintCandidateSurfaces(UIView *bar, KSKThemeState *state, NSMutableS
             CGRectGetHeight(bounds) >= CGRectGetHeight(bar.bounds) * 0.6;
         BOOL material = [view isKindOfClass:UIVisualEffectView.class];
         if (material && (wide || IsCandidateSurface(view))) {
-            ReplaceCandidateEffect((UIVisualEffectView *)view, fill, seenEffects);
+            ReplaceCandidateEffect((UIVisualEffectView *)view, fill, translucent, seenEffects);
             continue;
         }
         BOOL candidate = view == bar || IsCandidateSurface(view);
@@ -441,7 +456,7 @@ static void PaintCandidateSurfaces(UIView *bar, KSKThemeState *state, NSMutableS
             UIView *background = ((UICollectionView *)view).backgroundView;
             if (background && background.tag != ArtTag && Visible(background)) {
                 if ([background isKindOfClass:UIVisualEffectView.class]) {
-                    ReplaceCandidateEffect((UIVisualEffectView *)background, fill, seenEffects);
+                    ReplaceCandidateEffect((UIVisualEffectView *)background, fill, translucent, seenEffects);
                 } else {
                     PaintCandidatePlate(background, state.palette, YES, seenPlates);
                 }
@@ -493,54 +508,212 @@ static KSKHiddenCandidateControl *ConcealCandidateControl(UIView *view, NSMutabl
     return control;
 }
 
-static void ConcealCandidateArrow(UIView *arrow, KSKThemeState *onlyState, NSMutableSet<UIView *> *seen) {
+static BOOL IsCandidateLineView(UIView *view) {
+    if (!view || view.tag == ArtTag) return NO;
+    if (Instance(view, @"TUICandidateLine") ||
+        Matches(Name(view), @"CandidateLine|SlottedSeparator|ArrowButtonSeparator")) return YES;
+    if ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class]) return NO;
+    CGFloat w = CGRectGetWidth(view.bounds), h = CGRectGetHeight(view.bounds);
+    return w > 0 && w <= 3.5 && h >= 10 && h <= 90;
+}
+
+static void ConcealCandidateSeparatorsInContainer(UIView *container, NSMutableSet<UIView *> *seen) {
+    if (!container || !Visible(container)) return;
+    for (UIView *view in Subviews(container, 180)) {
+        if (view == container || view.tag == ArtTag || Ancestor(view, @"UICollectionViewCell")) continue;
+        if (IsCandidateLineView(view)) {
+            ConcealCandidateControl(view, seen);
+        }
+    }
+}
+
+static void ConcealCandidateArrowSeparators(UIView *arrow, KSKThemeState *onlyState, NSMutableSet<UIView *> *seen) {
     if (arrow.hidden || !Visible(arrow.superview)) return;
     UIView *bar = CandidateBarForArrow(arrow);
     KSKThemeState *state = CandidateState(bar ?: arrow.superview, onlyState);
     if (!Current(state)) return;
 
-    KSKHiddenCandidateControl *control = ConcealCandidateControl(arrow, seen);
+    // Keep the expand arrow button itself visible and interactive; hide only divider lines.
+    for (UIView *child in Subviews(arrow, 32)) {
+        if (child == arrow || child.tag == ArtTag) continue;
+        if (IsCandidateLineView(child)) {
+            ConcealCandidateControl(child, seen);
+        }
+    }
+
     for (UIView *row = arrow.superview; row && row != arrow.window; row = row.superview) {
         if (!CompactCandidateFrame(RectInView(row, row.bounds, state.plane), state.plane.bounds)) continue;
         CGRect arrowFrame = RectInView(arrow, arrow.bounds, row);
         if (!CandidateArrowAtEdge(arrowFrame, row.bounds)) continue;
-        BOOL foundSeparator = NO;
-        for (UIView *view in Subviews(row, 140)) {
-            if (view == row || view == arrow || view.tag == ArtTag || [view isDescendantOfView:arrow] ||
+        for (UIView *view in Subviews(row, 160)) {
+            if (view == row || view == arrow || view.tag == ArtTag ||
                 [view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] ||
                 Ancestor(view, @"UICollectionViewCell")) continue;
-            if (!CandidateSeparatorAtEdge(RectInView(view, view.bounds, row), arrowFrame, row.bounds)) continue;
-            ConcealCandidateControl(view, seen);
-            foundSeparator = YES;
-        }
-        if (foundSeparator) {
-            [control.separatorCover removeFromSuperview];
-        } else {
-            // Some versions draw the divider into the row's background instead of a separate view.
-            CGFloat edge = CandidateArrowInnerX(arrowFrame, row.bounds);
-            CGRect seam = CGRectIntersection(row.bounds,
-                CGRectMake(edge - 5, CGRectGetMinY(arrowFrame), 10, CGRectGetHeight(arrowFrame)));
-            UIView *host = ArtworkContentView(row);
-            CGRect frame = RectInView(row, seam, host);
-            if (!CGRectIsEmpty(frame)) {
-                if (!control.separatorCover) control.separatorCover = Artwork(frame);
-                control.separatorCover.frame = frame;
-                control.separatorCover.backgroundColor = Color(state.palette.base, 1);
-                control.separatorCover.layer.zPosition = 96;
-                if (control.separatorCover.superview != host) [host addSubview:control.separatorCover];
-            } else [control.separatorCover removeFromSuperview];
+            if (IsCandidateLineView(view) ||
+                CandidateSeparatorAtEdge(RectInView(view, view.bounds, row), arrowFrame, row.bounds)) {
+                ConcealCandidateControl(view, seen);
+            }
         }
         return;
     }
-    [control.separatorCover removeFromSuperview];
+}
+
+static BOOL KS17IsCandidateCell(id cell) {
+    static Class cls;
+    if (!cls) cls = NSClassFromString(@"TUICandidateCell");
+    return cls && [cell isKindOfClass:cls];
+}
+
+static BOOL KS17HasVoidMethod(Class cls, SEL selector) {
+    Method m = class_getInstanceMethod(cls, selector);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char type[8] = {0};
+    method_getReturnType(m, type, sizeof(type));
+    return strcmp(type, "v") == 0;
+}
+
+static BOOL KS17ObjectGetter(Class cls, SEL selector) {
+    Method m = class_getInstanceMethod(cls, selector);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char type[8] = {0};
+    method_getReturnType(m, type, sizeof(type));
+    return type[0] == '@';
+}
+
+static BOOL KS17BackgroundSetter(Class cls, SEL selector) {
+    Method m = class_getInstanceMethod(cls, selector);
+    if (!m || method_getNumberOfArguments(m) != 4) return NO;
+    char ret[8] = {0}, a[8] = {0}, b[8] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    method_getArgumentType(m, 2, a, sizeof(a));
+    method_getArgumentType(m, 3, b, sizeof(b));
+    return strcmp(ret, "v") == 0 && a[0] == '@' && b[0] == '@';
+}
+
+static void KS17RestoreHighlightViews(UIView *scope) {
+    for (UIView *view in highlightViews.keyEnumerator.allObjects) {
+        if (scope && view != scope && ![view isDescendantOfView:scope]) continue;
+        view.hidden = [highlightViews objectForKey:view].hidden;
+        [highlightViews removeObjectForKey:view];
+    }
+}
+
+static void KS17PaintCandidateCell(UIView *cell) {
+    if (!KS17HideCandidateHighlightEnabled() || !KS17IsCandidateCell(cell)) return;
+    static SEL selector;
+    if (!selector) selector = NSSelectorFromString(@"updateBackground:color:");
+    if (KS17BackgroundSetter(object_getClass(cell), selector)) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(cell, selector, nil, UIColor.clearColor);
+    }
+}
+
+static void KS17ApplySelectedRowHighlight(UIView *grid) {
+    if (!KS17HideCandidateHighlightEnabled() || !grid.window) return;
+    static SEL getter;
+    if (!getter) getter = NSSelectorFromString(@"selectedRowHighlightView");
+    if (!KS17ObjectGetter(object_getClass(grid), getter)) return;
+    id view = ((id (*)(id, SEL))objc_msgSend)(grid, getter);
+    if (![view isKindOfClass:UIView.class] || view == grid || ![view isDescendantOfView:grid]) return;
+    if (![highlightViews objectForKey:view]) {
+        KS17HighlightVisibility *st = [KS17HighlightVisibility new];
+        st.hidden = [view isHidden];
+        [highlightViews setObject:st forKey:view];
+    }
+    [view setHidden:YES];
+}
+
+static void KS17InstallCandidateHighlightHooks(void) {
+    static BOOL baseDone = NO, cellDone = NO, gridDone = NO, updateDone = NO;
+    if (baseDone && cellDone && gridDone && updateDone) return;
+    Class base = NSClassFromString(@"TUICandidateBaseCell");
+    Class cell = NSClassFromString(@"TUICandidateCell");
+    Class grid = NSClassFromString(@"TUICandidateGrid");
+    SEL paint = NSSelectorFromString(@"updateBackground:color:");
+    SEL layout = @selector(layoutSubviews);
+    SEL update = NSSelectorFromString(@"updateSelectedRowHighlightView");
+
+    if (!baseDone && base && [base isSubclassOfClass:UICollectionViewCell.class] && KS17BackgroundSetter(base, paint)) {
+        Method m = class_getInstanceMethod(base, paint);
+        IMP orig = method_getImplementation(m);
+        baseDone = YES;
+        Install(base, paint, m, imp_implementationWithBlock(^(id selfObj, id image, id color) {
+            if (NSThread.isMainThread && KS17IsCandidateCell(selfObj)) {
+                [highlightHosts addObject:selfObj];
+                if (KS17HideCandidateHighlightEnabled()) {
+                    image = nil;
+                    color = UIColor.clearColor;
+                }
+            }
+            ((void (*)(id, SEL, id, id))orig)(selfObj, paint, image, color);
+        }));
+    }
+    if (!cellDone && cell && [cell isSubclassOfClass:UICollectionViewCell.class] && KS17HasVoidMethod(cell, layout)) {
+        Method m = class_getInstanceMethod(cell, layout);
+        IMP orig = method_getImplementation(m);
+        cellDone = YES;
+        Install(cell, layout, m, imp_implementationWithBlock(^(UIView *selfObj) {
+            ((void (*)(id, SEL))orig)(selfObj, layout);
+            if (!NSThread.isMainThread) return;
+            [highlightHosts addObject:selfObj];
+            KS17PaintCandidateCell(selfObj);
+        }));
+    }
+    if (grid && [grid isSubclassOfClass:UIView.class] && KS17ObjectGetter(grid, NSSelectorFromString(@"selectedRowHighlightView"))) {
+        if (!gridDone && KS17HasVoidMethod(grid, layout)) {
+            Method m = class_getInstanceMethod(grid, layout);
+            IMP orig = method_getImplementation(m);
+            gridDone = YES;
+            Install(grid, layout, m, imp_implementationWithBlock(^(UIView *selfObj) {
+                if (NSThread.isMainThread) KS17RestoreHighlightViews(selfObj);
+                ((void (*)(id, SEL))orig)(selfObj, layout);
+                if (!NSThread.isMainThread) return;
+                [highlightHosts addObject:selfObj];
+                KS17ApplySelectedRowHighlight(selfObj);
+            }));
+        }
+        if (!updateDone && KS17HasVoidMethod(grid, update)) {
+            Method m = class_getInstanceMethod(grid, update);
+            IMP orig = method_getImplementation(m);
+            updateDone = YES;
+            Install(grid, update, m, imp_implementationWithBlock(^(UIView *selfObj) {
+                if (NSThread.isMainThread) KS17RestoreHighlightViews(selfObj);
+                ((void (*)(id, SEL))orig)(selfObj, update);
+                if (!NSThread.isMainThread) return;
+                [highlightHosts addObject:selfObj];
+                KS17ApplySelectedRowHighlight(selfObj);
+            }));
+        }
+    }
+}
+
+void KS17RefreshCandidateHighlight(void) {
+    if (!NSThread.isMainThread) return;
+    KS17RestoreHighlightViews(nil);
+    Class grid = NSClassFromString(@"TUICandidateGrid");
+    for (UIView *view in highlightHosts.allObjects) {
+        if (KS17IsCandidateCell(view)) {
+            SEL colors = NSSelectorFromString(@"updateColors");
+            if (KS17HasVoidMethod(object_getClass(view), colors)) {
+                ((void (*)(id, SEL))objc_msgSend)(view, colors);
+            }
+            KS17PaintCandidateCell(view);
+        } else if (grid && [view isKindOfClass:grid]) {
+            KS17ApplySelectedRowHighlight(view);
+        }
+        [view setNeedsLayout];
+    }
 }
 
 void RefreshCandidateBars(KSKThemeState *onlyState) {
+    InstallNativeCandidateStyle();
     NSMutableSet<UIView *> *seenCandidatePlates = [NSMutableSet set];
     NSMutableSet<UIVisualEffectView *> *seenCandidateEffects = [NSMutableSet set];
+    NSMutableSet<UIView *> *seenControls = [NSMutableSet set];
     for (UIView *bar in candidateBars.allObjects) {
         if (PreparingSnapshot(bar.window)) continue;
-        PaintCandidateSurfaces(bar, CandidateState(bar, onlyState), seenCandidatePlates, seenCandidateEffects);
+        KSKThemeState *state = CandidateState(bar, onlyState);
+        PaintCandidateSurfaces(bar, state, seenCandidatePlates, seenCandidateEffects);
+        if (state) ConcealCandidateSeparatorsInContainer(bar, seenControls);
     }
     for (UIView *pane in candidateSurfaces.allObjects) {
         if (PreparingSnapshot(pane.window)) continue;
@@ -549,12 +722,14 @@ void RefreshCandidateBars(KSKThemeState *onlyState) {
         for (UIView *ancestor = pane.superview; ancestor; ancestor = ancestor.superview) {
             if ([candidateBars containsObject:ancestor]) { inCandidateBar = YES; break; }
         }
-        if (!inCandidateBar)
-            PaintCandidateSurfaces(pane, CandidateState(pane, onlyState), seenCandidatePlates, seenCandidateEffects);
+        if (!inCandidateBar) {
+            KSKThemeState *state = CandidateState(pane, onlyState);
+            PaintCandidateSurfaces(pane, state, seenCandidatePlates, seenCandidateEffects);
+            if (state) ConcealCandidateSeparatorsInContainer(pane, seenControls);
+        }
     }
-    NSMutableSet<UIView *> *seenControls = [NSMutableSet set];
     for (UIView *arrow in candidateArrows.allObjects) {
-        if (!PreparingSnapshot(arrow.window)) ConcealCandidateArrow(arrow, onlyState, seenControls);
+        if (!PreparingSnapshot(arrow.window)) ConcealCandidateArrowSeparators(arrow, onlyState, seenControls);
     }
     for (UIView *view in concealedControls.allObjects) {
         if ([seenControls containsObject:view] || PreparingSnapshot(view.window)) continue;

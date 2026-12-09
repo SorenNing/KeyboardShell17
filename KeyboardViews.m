@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-const KSKPalette Light = {0xE1E2E6, 0xFFFFFF, 0x000000, 0x606A77, 0xE5E5E7, 0x0078F8, 0x1260BE, 0xC9CBD2, 0x565A62};
-const KSKPalette Dark = {0x26272B, 0x45474D, 0xF5F8FC, 0xDCDFE5, 0x5B5C60, 0x266DC7, 0x175EA8, 0x535862, 0xBEC1C9};
+const KSKPalette Light = {0xE1E2E6, 0xFFFFFF, 0x000000, 0x606A77, 0xE5E5E7, 0x0078F8, 0x1260BE, 0xC9CBD2, 0x565A62, 1.0, 1.0, 8.5};
+const KSKPalette Dark = {0x26272B, 0x45474D, 0xF5F8FC, 0xDCDFE5, 0x5B5C60, 0x266DC7, 0x175EA8, 0x535862, 0xBEC1C9, 1.0, 1.0, 8.5};
 const NSInteger ArtTag = 17110270;
 
 @implementation KSKKeyboardCanvas
@@ -17,6 +17,7 @@ const NSInteger ArtTag = 17110270;
 @interface KSKBacking : NSObject
 @property (nonatomic, strong) UIView *surface;
 @property (nonatomic) uint32_t rgb;
+@property (nonatomic) CGFloat alpha;
 @property (nonatomic, strong) NSMapTable<UIView *, NSNumber *> *faded;
 @end
 @implementation KSKBacking
@@ -147,8 +148,12 @@ BOOL IsBackdrop(UIView *view) {
 
 static BOOL gKS17CustomBaseEnabled = NO;
 static uint32_t gKS17CustomBaseHex = 0xE1E2E6;
+static CGFloat gKS17CustomBaseAlpha = 1.0;
 static BOOL gKS17CustomCapEnabled = NO;
 static uint32_t gKS17CustomCapHex = 0xFFFFFF;
+static CGFloat gKS17CustomCapAlpha = 1.0;
+static CGFloat gKS17CapCornerRadius = 8.5;
+static BOOL gKS17HideCandidateHighlight = NO;
 static BOOL gKS17PrefsLoaded = NO;
 static CFTimeInterval gKS17LastPrefsCheck = 0;
 
@@ -159,16 +164,34 @@ void KS17ReloadPreferences(void) {
     uint32_t baseHex = 0xE1E2E6;
     KS17ParseHex(cfg[@"CustomBaseColor"], &baseHex);
     gKS17CustomBaseHex = baseHex;
+    gKS17CustomBaseAlpha = (CGFloat)KS17ParseDouble(cfg[@"CustomBaseAlpha"], 1.0, 0.0, 1.0);
     gKS17CustomCapEnabled = [cfg[@"CustomCapEnabled"] boolValue];
     uint32_t capHex = 0xFFFFFF;
     KS17ParseHex(cfg[@"CustomCapColor"], &capHex);
     gKS17CustomCapHex = capHex;
+    gKS17CustomCapAlpha = (CGFloat)KS17ParseDouble(cfg[@"CustomCapAlpha"], 1.0, 0.0, 1.0);
+    gKS17CapCornerRadius = (CGFloat)KS17ParseDouble(cfg[@"CapCornerRadius"], 8.5, 0.0, 22.0);
+    gKS17HideCandidateHighlight = [cfg[@"HideCandidateHighlight"] boolValue];
     gKS17PrefsLoaded = YES;
     gKS17LastPrefsCheck = CACurrentMediaTime();
 }
 
 void KS17InitializePreferences(void) {
     KS17ReloadPreferences();
+}
+
+BOOL KS17HideCandidateHighlightEnabled(void) {
+    if (!gKS17PrefsLoaded || CACurrentMediaTime() - gKS17LastPrefsCheck > 2.0) {
+        KS17ReloadPreferences();
+    }
+    return gKS17HideCandidateHighlight;
+}
+
+CGFloat KS17CapCornerRadius(void) {
+    if (!gKS17PrefsLoaded || CACurrentMediaTime() - gKS17LastPrefsCheck > 2.0) {
+        KS17ReloadPreferences();
+    }
+    return gKS17CapCornerRadius;
 }
 
 static uint32_t KS17AdjustColor(uint32_t hex, double factor) {
@@ -199,12 +222,15 @@ KSKPalette Palette(UIView *plane) {
         KS17ReloadPreferences();
     }
     KSKPalette palette = KSGIsDark(plane) ? Dark : Light;
+    palette.capRadius = gKS17CapCornerRadius;
     if (gKS17CustomBaseEnabled) {
         palette.base = gKS17CustomBaseHex;
+        palette.baseAlpha = gKS17CustomBaseAlpha;
     }
     if (gKS17CustomCapEnabled) {
         uint32_t cap = gKS17CustomCapHex;
         palette.cap = cap;
+        palette.capAlpha = gKS17CustomCapAlpha;
         double r = ((cap >> 16) & 255) / 255.0;
         double g = ((cap >> 8) & 255) / 255.0;
         double b = (cap & 255) / 255.0;
@@ -244,9 +270,14 @@ UIView *ArtworkContentView(UIView *host) {
     return [host isKindOfClass:UIVisualEffectView.class] ? ((UIVisualEffectView *)host).contentView : host;
 }
 
-void PaintCap(UIView *view, uint32_t fill) {
-    view.backgroundColor = Color(fill, 1);
-    view.layer.cornerRadius = 8.5;
+void PaintCap(UIView *view, uint32_t fill, CGFloat alpha, CGFloat radius) {
+    view.backgroundColor = Color(fill, alpha);
+    CGFloat clamped = MAX(0.0, radius);
+    if (!CGRectIsEmpty(view.bounds)) {
+        CGFloat maxR = MIN(CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds)) * 0.5;
+        clamped = MIN(clamped, maxR);
+    }
+    view.layer.cornerRadius = clamped;
     view.layer.cornerCurve = kCACornerCurveContinuous;
 }
 
@@ -296,7 +327,7 @@ BOOL TintNativeBackground(UIView *root, KSKPalette palette, BOOL includeRoot) {
         objc_setAssociatedObject(root, &nativeTintAssociation, tints, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [tintedNativeSurfaces addObject:root];
     }
-    UIColor *color = Color(palette.base, 1);
+    UIColor *color = Color(palette.base, palette.baseAlpha);
     NSMutableSet<UIView *> *targets = [NSMutableSet set];
     if (includeRoot) [targets addObject:root];
     for (UIView *view in root.subviews) {
@@ -372,9 +403,10 @@ static UIView *PaintBackingInRect(UIView *host, CGRect frame, KSKPalette palette
         NSLog(@"[KeyboardShell17] 0.9.8 backing %@", Name(host));
     }
     if (!CGRectEqualToRect(art.surface.frame, frame)) art.surface.frame = frame;
-    if (art.rgb != palette.base || !art.surface.backgroundColor) {
+    if (art.rgb != palette.base || fabs(art.alpha - palette.baseAlpha) > 0.001 || !art.surface.backgroundColor) {
         art.rgb = palette.base;
-        art.surface.backgroundColor = Color(palette.base, 1);
+        art.alpha = palette.baseAlpha;
+        art.surface.backgroundColor = Color(palette.base, palette.baseAlpha);
     }
     if (IsCandidateBackdrop(host)) {
         BOOL fillOnly = YES;
@@ -386,17 +418,20 @@ static UIView *PaintBackingInRect(UIView *host, CGRect frame, KSKPalette palette
     }
     if (art.surface.superview != host) [host insertSubview:art.surface atIndex:0];
 
+    BOOL opaqueBacking = palette.baseAlpha >= 0.999;
     NSArray<UIView *> *children = host.subviews;
     for (UIView *view in art.faded.keyEnumerator.allObjects) {
-        if (![children containsObject:view] || !DecorativeBackdrop(view, host, frame)) {
+        if (!opaqueBacking || ![children containsObject:view] || !DecorativeBackdrop(view, host, frame)) {
             if (view.alpha == 0) view.alpha = [[art.faded objectForKey:view] doubleValue];
             [art.faded removeObjectForKey:view];
         }
     }
-    for (UIView *child in children) {
-        if (child.tag == ArtTag || !DecorativeBackdrop(child, host, frame) || child.alpha == 0) continue;
-        [art.faded setObject:@(child.alpha) forKey:child];
-        child.alpha = 0;
+    if (opaqueBacking) {
+        for (UIView *child in children) {
+            if (child.tag == ArtTag || !DecorativeBackdrop(child, host, frame) || child.alpha == 0) continue;
+            [art.faded setObject:@(child.alpha) forKey:child];
+            child.alpha = 0;
+        }
     }
     return art.surface;
 }
@@ -566,7 +601,7 @@ void PaintKeyboardBackdrop(UIView *backdrop, KSKThemeState *state, NSMutableSet<
     SetKeyboardOutline(surface.layer, KeyboardCornersForFrame(screenFrame, window.screen.bounds));
 }
 
-static UIView *KeyboardOutlineHost(UIView *plane) {
+UIView *KeyboardOutlineHost(UIView *plane) {
     for (UIView *backdrop in backdrops.allObjects) {
         if (backdrop.window != plane.window || !Visible(backdrop)) continue;
         CGRect keys = RectInView(plane, plane.bounds, backdrop);

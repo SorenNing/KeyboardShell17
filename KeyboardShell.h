@@ -13,6 +13,7 @@ typedef NS_ENUM(NSUInteger, KSKTone) { KSKRegular, KSKAction, KSKDisabled };
 
 typedef struct {
     uint32_t base, cap, ink, hint, pressed, action, actionPressed, disabled, disabledInk;
+    CGFloat baseAlpha, capAlpha, capRadius;
 } KSKPalette;
 
 @interface KSKKeyboardCanvas : UIView
@@ -99,7 +100,7 @@ KSKPalette Palette(UIView *plane);
 UIColor *Color(uint32_t hex, CGFloat alpha);
 UIView *Artwork(CGRect frame);
 UIView *ArtworkContentView(UIView *host);
-void PaintCap(UIView *view, uint32_t fill);
+void PaintCap(UIView *view, uint32_t fill, CGFloat alpha, CGFloat radius);
 void Label(UIView *parent, CGRect rect, NSString *text, uint32_t ink, CGFloat size,
                   NSTextAlignment alignment, CGFloat opacity);
 UIImage *Symbol(NSString *name, CGFloat size);
@@ -117,6 +118,7 @@ UIWindow *ArtworkWindow(UIView *view);
 UIView *CanvasForWindow(UIWindow *window);
 CGRect RectInView(UIView *source, CGRect rect, UIView *target);
 CGRect KeyboardSurfaceBounds(UIView *plane, UIView *target);
+UIView *KeyboardOutlineHost(UIView *plane);
 void RefreshKeyboardOutlines(void);
 void RoundKeyboardSnapshot(UIView *surface, UIWindow *window);
 void InitializeKeyboardViews(void);
@@ -170,6 +172,7 @@ BOOL RegisterCandidateView(UIView *view);
 void DiscoverLiveCandidates(KSKThemeState *state);
 CGRect CompactCandidateBounds(UIView *plane, UIView *target);
 void RefreshCandidateBars(KSKThemeState *onlyState);
+void KS17RefreshCandidateHighlight(void);
 
 /* Snapshots.m */
 extern CFTimeInterval foregroundRebuildUntil;
@@ -183,6 +186,15 @@ void InitializeSnapshots(void);
 BOOL KSGIsDark(UIView *plane);
 void KS17InitializePreferences(void);
 void KS17ReloadPreferences(void);
+BOOL KS17HideCandidateHighlightEnabled(void);
+CGFloat KS17CapCornerRadius(void);
+
+/* RimEffects.m */
+void KSGInitializeContours(void);
+void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
+                        NSMapTable<UIWindow *, UIView *> *frontPlanes);
+void KSGRemoveContourForLayout(UIView *layout);
+void KSGClearAllContours(void);
 
 /* Tweak.m */
 extern NSHashTable<UIView *> *docks;

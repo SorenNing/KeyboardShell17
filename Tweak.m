@@ -34,15 +34,12 @@ static void DiscoverChrome(UIView *layout) {
     }
 }
 
-void KSGInitializeContours(void);
-void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
-                        NSMapTable<UIWindow *, UIView *> *frontPlanes);
-
 static void KS17PrefsChanged(__unused CFNotificationCenterRef center, __unused void *observer,
                              __unused CFStringRef name, __unused const void *object,
                              __unused CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
         KS17ReloadPreferences();
+        KS17RefreshCandidateHighlight();
         RefreshImmediately();
     });
 }
@@ -442,8 +439,27 @@ __attribute__((constructor)) static void Start(void) {
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *note) {
             KS17ReloadPreferences();
+            KS17RefreshCandidateHighlight();
             QueueRefresh();
         }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidHideNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            KSGClearAllContours();
+            QueueRefresh();
+        }];
+        for (NSNotificationName kbNote in @[UIKeyboardWillHideNotification,
+                                            UIKeyboardWillShowNotification,
+                                            UIKeyboardDidShowNotification,
+                                            UIKeyboardDidChangeFrameNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:kbNote
+                                                            object:nil
+                                                             queue:NSOperationQueue.mainQueue
+                                                        usingBlock:^(__unused NSNotification *note) {
+                QueueRefresh();
+            }];
+        }
         KSGInitializeContours();
         layouts = [NSHashTable weakObjectsHashTable];
         NSArray<NSString *> *types = @[@"UIKeyboardImpl", @"UIKeyboardLayoutStar", @"UIKBKeyplaneView",
