@@ -470,7 +470,7 @@ static BOOL CandidateSeparatorAtEdge(CGRect separator, CGRect arrow, CGRect row)
     return width <= 3 && height >= MAX(10, CGRectGetHeight(arrow) * 0.33) &&
         height <= CGRectGetHeight(row) + 3 &&
         fabs(CGRectGetMidY(separator) - CGRectGetMidY(arrow)) <= 10 &&
-        fabs(CGRectGetMidX(separator) - CandidateArrowInnerX(arrow, row)) <= 6;
+        fabs(CGRectGetMidX(separator) - CandidateArrowInnerX(arrow, row)) <= 12;
 }
 
 static KSKHiddenCandidateControl *ConcealCandidateControl(UIView *view, NSMutableSet<UIView *> *seen) {
@@ -519,7 +519,7 @@ static void ConcealCandidateArrow(UIView *arrow, KSKThemeState *onlyState, NSMut
             // Some versions draw the divider into the row's background instead of a separate view.
             CGFloat edge = CandidateArrowInnerX(arrowFrame, row.bounds);
             CGRect seam = CGRectIntersection(row.bounds,
-                CGRectMake(edge - 3, CGRectGetMinY(arrowFrame), 6, CGRectGetHeight(arrowFrame)));
+                CGRectMake(edge - 5, CGRectGetMinY(arrowFrame), 10, CGRectGetHeight(arrowFrame)));
             UIView *host = ArtworkContentView(row);
             CGRect frame = RectInView(row, seam, host);
             if (!CGRectIsEmpty(frame)) {
