@@ -10,10 +10,12 @@
 @implementation KS17RootListController
 
 - (NSArray *)specifiers {
-    if (!_specifiers) {
-        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    NSArray *current = [self valueForKey:@"_specifiers"];
+    if (!current) {
+        current = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        [self setValue:current forKey:@"_specifiers"];
     }
-    return _specifiers;
+    return current;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -29,7 +31,7 @@
     NSDictionary *cfg = [self ks17_currentConfig];
     NSString *baseHex = cfg[@"CustomBaseColor"] ?: @"#E1E2E6";
     NSString *capHex = cfg[@"CustomCapColor"] ?: @"#FFFFFF";
-    for (PSSpecifier *spec in _specifiers) {
+    for (PSSpecifier *spec in [self specifiers]) {
         NSString *key = [spec propertyForKey:@"id"];
         if ([key isEqualToString:@"PickBaseColor"]) {
             spec.name = [NSString stringWithFormat:@"选择底板底色（%@）", baseHex];
@@ -88,7 +90,7 @@
         @"CustomCapEnabled": @NO,
         @"CustomCapColor": @"#FFFFFF",
     });
-    _specifiers = nil;
+    [self setValue:nil forKey:@"_specifiers"];
     [self specifiers];
     [self ks17_refreshLabels];
 }

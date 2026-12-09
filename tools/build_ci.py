@@ -38,7 +38,7 @@ run('xcrun', '--sdk', 'iphoneos', 'clang', '-target', f'{ARCH}-apple-ios17.0', '
     '-Wno-deprecated-declarations',
     '-I', str(ROOT / 'packaging' / 'include'),
     '-bundle', '-F', str(prefs_interface),
-    '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'Preferences',
+    '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'Preferences',
     '-o', str(prefs_bin), str(ROOT / 'Prefs' / 'KS17RootListController.m'))
 run('codesign', '--force', '--sign', '-', '--timestamp=none', str(prefs_bin))
 run('codesign', '--verify', '--strict', '--verbose=2', str(prefs_bin))
